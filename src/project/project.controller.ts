@@ -12,6 +12,7 @@ import {
   Res,
   NotFoundException,
   Req,
+  StreamableFile,
 } from '@nestjs/common';
 import type { Response } from 'express';
 import { generateClientTokenFromReadWriteToken} from '@vercel/blob/client';
@@ -199,5 +200,22 @@ async processSpecification(
     } catch (error) {
       throw new NotFoundException('Impossible de générer le bordereau de prix');
     }
+  }
+    @Get(':id/employees/export')
+  async exportEmployees(
+    @Param('id') id: string,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<StreamableFile> {
+    const { buffer, filename } =
+      await this.projectService.exportEmployeesToExcel(id);
+
+    res.set({
+      'Content-Type':
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Disposition': `attachment; filename="${filename}"`,
+      'Content-Length': buffer.length.toString(),
+    });
+
+    return new StreamableFile(buffer);
   }
 }

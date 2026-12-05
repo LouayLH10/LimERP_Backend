@@ -6,6 +6,7 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateProjectDto } from './dto/create-project.dto';
 import { UpdateProjectDto } from './dto/update-project.dto';
+import ExcelJS from 'exceljs';
 
 @Injectable()
 export class ProjectService {
@@ -315,5 +316,164 @@ export class ProjectService {
     return this.prisma.project.delete({
       where: { id },
     });
+  }
+
+  /**
+   * Exporte la liste des employés d'un projet au format Excel (.xlsx)
+   *
+   * Stratégie de styling : on cible les colonnes par leur index 1-based
+   * (constante `COL`) plutôt que via `sheet.getColumn(key).number`, dont le
+   * typage varie selon les versions d'ExcelJS (`Partial<Column> & ColumnExtension`).
+   */
+  async exportEmployeesToExcel(projectId: string): Promise<{
+    buffer: Buffer;
+    filename: string;
+  }> {
+    const project = await this.prisma.project.findUnique({
+      where: { id: projectId },
+      include: {
+        client: true,
+        projectEmployees: {
+          include: {
+            employee: {
+              include: {
+                addedBy: { select: { id: true, name: true, email: true } },
+              },
+            },
+          },
+          orderBy: { assignedAt: 'asc' },
+        },
+      },
+    });
+
+    if (!project) {
+      throw new NotFoundException('Project not found');
+    }
+
+    const workbook = new ExcelJS.Workbook();
+    workbook.creator = 'LIM ERP';
+    workbook.created = new Date();
+
+    const sheet = workbook.addWorksheet('Employés', {
+      views: [{ state: 'frozen', ySplit: 1 }], // fige la ligne d'en-tête
+    });
+
+    // ===== Colonnes (1-based) — source de vérité unique =====
+    const COL = {
+      INDEX: 1,
+      FIRSTNAME: 2,
+      LASTNAME: 3,
+      POSITION: 4,
+      EMAIL: 5,
+      PHONE: 6,
+      CNSS: 7,
+      CIN: 8,
+    
+    } as const;
+
+    // ===== Définition des colonnes (ordre aligné sur COL) =====
+    sheet.columns = [
+      { header: 'N°', key: 'index', width: 6 },
+      { header: 'Prénom', key: 'firstName', width: 18 },
+      { header: 'Nom', key: 'lastName', width: 18 },
+      { header: 'Poste', key: 'position', width: 22 },
+      { header: 'Email', key: 'email', width: 30 },
+      { header: 'Téléphone', key: 'phone', width: 18 },
+      { header: 'N° CNSS', key: 'cnssNumber', width: 18 },
+      { header: 'N° CIN', key: 'cinNumber', width: 18 },
+    ];
+
+    // ===== Style de l'en-tête =====
+    const headerRow = sheet.getRow(1);
+    headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 11 };
+    headerRow.fill = {
+      type: 'pattern',
+      pattern: 'solid',
+      fgColor: { argb: 'FF1F2937' }, // gris foncé LIM
+    };
+    headerRow.alignment = { vertical: 'middle', horizontal: 'center' };
+    headerRow.height = 24;
+
+    // ===== Lignes de données =====
+    const formatDate = (value: Date | null | undefined): string =>
+      value ? new Date(value).toLocaleDateString('fr-FR') : '';
+
+    project.projectEmployees.forEach((pe, index) => {
+      const e = pe.employee;
+      sheet.addRow({
+        index: index + 1,
+        firstName: e.firstName,
+        lastName: e.lastName,
+        position: e.position,
+        email: e.email ?? '',
+        phone: e.phone ?? '',
+        cnssNumber: e.cnssNumber ?? '',
+        cinNumber: e.cinNumber ?? '',
+  
+      });
+    });
+
+    // ===== Styling des lignes de données =====
+    sheet.eachRow((row, rowNumber) => {
+      if (rowNumber === 1) return;
+      row.alignment = { vertical: 'middle' };
+
+      // Alternance de couleurs
+      if (rowNumber % 2 === 0) {
+        row.fill = {
+          type: 'pattern',
+          pattern: 'solid',
+          fgColor: { argb: 'FFF8FAFC' },
+        };
+      }
+
+      // Centrage des colonnes numériques / statuts
+      [
+        COL.INDEX,
+     
+      ].forEach((colNumber) => {
+        row.getCell(colNumber).alignment = { horizontal: 'center' };
+      });
+
+      // Format monétaire sur la colonne "Tarif journalier"
+
+    });
+
+    // ===== Auto-filter =====
+    sheet.autoFilter = {
+      from: { row: 1, column: 1 },
+      to: { row: 1, column: sheet.columnCount },
+    };
+
+    // ===== Ligne de totaux (optionnel) =====
+    const totalRow = sheet.addRow({
+      firstName: `Total : ${project.projectEmployees.length} employé(s)`,
+    });
+    totalRow.font = { bold: true, italic: true };
+    totalRow.fill = {
+      type: 'pattern',
+      pattern: 'solid',
+      fgColor: { argb: 'FFE2E8F0' },
+    };
+
+    // ===== Génération du buffer =====
+    const arrayBuffer = await workbook.xlsx.writeBuffer();
+    const buffer = Buffer.from(arrayBuffer);
+
+    // Nom de fichier sécurisé
+    const safeName =
+      project.name
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-zA-Z0-9-_]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 50) || 'projet';
+
+    const dateStr = new Date().toISOString().slice(0, 10);
+
+    return {
+      buffer,
+      filename: `Employes_${safeName}_${dateStr}.xlsx`,
+    };
   }
 }
