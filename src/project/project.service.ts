@@ -25,14 +25,12 @@ export class ProjectService {
       endDate,
       clientId,
       employeeIds = [],
-      // 👇 Nouveaux champs
       consommablesResponsible,
       manutentionPercentage,
       durationDays,
       employeeDailyRate,
     } = createProjectDto;
 
-    // 1. Check that the client exists
     const client = await this.prisma.client.findUnique({
       where: { id: clientId },
     });
@@ -41,7 +39,6 @@ export class ProjectService {
       throw new NotFoundException('Client not found');
     }
 
-    // 2. Validate dates
     const parsedStartDate = startDate ? new Date(startDate) : undefined;
     const parsedEndDate = endDate ? new Date(endDate) : undefined;
 
@@ -49,14 +46,12 @@ export class ProjectService {
       throw new BadRequestException('End date cannot be before start date');
     }
 
-    // 3. Prevent duplicate employees
     if (new Set(employeeIds).size !== employeeIds.length) {
       throw new BadRequestException(
         'A team member cannot be assigned more than once',
       );
     }
 
-    // 4. Check that all employees exist and are active
     if (employeeIds.length > 0) {
       const employees = await this.prisma.employee.findMany({
         where: {
@@ -73,7 +68,6 @@ export class ProjectService {
       }
     }
 
-    // 5. Create the project and its team
     return this.prisma.project.create({
       data: {
         name,
@@ -83,7 +77,6 @@ export class ProjectService {
         startDate: parsedStartDate,
         endDate: parsedEndDate,
 
-        // 👇 Nouveaux champs
         consommablesResponsible: consommablesResponsible || null,
         manutentionPercentage: manutentionPercentage ?? null,
         durationDays: durationDays ?? null,
@@ -199,14 +192,12 @@ export class ProjectService {
       startDate,
       endDate,
       clientId,
-      // 👇 Nouveaux champs
       consommablesResponsible,
       manutentionPercentage,
       durationDays,
       employeeDailyRate,
     } = updateProjectDto;
 
-    // Check the new client if clientId changes
     if (clientId && clientId !== existingProject.clientId) {
       const client = await this.prisma.client.findUnique({
         where: { id: clientId },
@@ -217,7 +208,6 @@ export class ProjectService {
       }
     }
 
-    // Calculate final dates
     const finalStartDate =
       startDate !== undefined
         ? startDate
@@ -232,7 +222,6 @@ export class ProjectService {
           : null
         : existingProject.endDate;
 
-    // Validate dates
     if (finalStartDate && finalEndDate && finalEndDate < finalStartDate) {
       throw new BadRequestException('End date cannot be before start date');
     }
@@ -245,7 +234,6 @@ export class ProjectService {
         ...(location !== undefined && { location }),
         ...(daNumber !== undefined && { daNumber: daNumber || null }),
 
-        // 👇 Mise à jour des nouveaux champs
         ...(consommablesResponsible !== undefined && {
           consommablesResponsible: consommablesResponsible || null,
         }),
@@ -301,7 +289,6 @@ export class ProjectService {
       throw new NotFoundException('Project not found');
     }
 
-    // Prevent deleting a project associated with commercial documents
     if (
       project._count.quotes > 0 ||
       project._count.orders > 0 ||
@@ -337,7 +324,16 @@ export class ProjectService {
           include: {
             employee: {
               include: {
-                addedBy: { select: { id: true, name: true, email: true } },
+                // ✅ Le modèle User n'a pas de champ `name` → on utilise
+                // firstName / lastName / email (adaptez selon votre schéma réel)
+                addedBy: {
+                  select: {
+                    id: true,
+                    firstName: true,
+                    lastName: true,
+                    email: true,
+                  },
+                },
               },
             },
           },
@@ -355,7 +351,7 @@ export class ProjectService {
     workbook.created = new Date();
 
     const sheet = workbook.addWorksheet('Employés', {
-      views: [{ state: 'frozen', ySplit: 1 }], // fige la ligne d'en-tête
+      views: [{ state: 'frozen', ySplit: 1 }],
     });
 
     // ===== Colonnes (1-based) — source de vérité unique =====
@@ -368,7 +364,12 @@ export class ProjectService {
       PHONE: 6,
       CNSS: 7,
       CIN: 8,
-    
+      DAILY_RATE: 9,
+      IS_ACTIVE: 10,
+      IS_PROJECT_MANAGER: 11,
+      ASSIGNED_AT: 12,
+      ADDED_BY: 13,
+      CREATED_AT: 14,
     } as const;
 
     // ===== Définition des colonnes (ordre aligné sur COL) =====
@@ -381,6 +382,12 @@ export class ProjectService {
       { header: 'Téléphone', key: 'phone', width: 18 },
       { header: 'N° CNSS', key: 'cnssNumber', width: 18 },
       { header: 'N° CIN', key: 'cinNumber', width: 18 },
+      { header: 'Tarif journalier (TND)', key: 'dailyRate', width: 20 },
+      { header: 'Actif', key: 'isActive', width: 10 },
+      { header: "Chef d'équipe projet", key: 'isProjectManager', width: 18 },
+      { header: 'Affecté le', key: 'assignedAt', width: 14 },
+      { header: 'Ajouté par', key: 'addedBy', width: 22 },
+      { header: 'Embauche le', key: 'createdAt', width: 14 },
     ];
 
     // ===== Style de l'en-tête =====
@@ -389,7 +396,7 @@ export class ProjectService {
     headerRow.fill = {
       type: 'pattern',
       pattern: 'solid',
-      fgColor: { argb: 'FF1F2937' }, // gris foncé LIM
+      fgColor: { argb: 'FF1F2937' },
     };
     headerRow.alignment = { vertical: 'middle', horizontal: 'center' };
     headerRow.height = 24;
@@ -397,6 +404,21 @@ export class ProjectService {
     // ===== Lignes de données =====
     const formatDate = (value: Date | null | undefined): string =>
       value ? new Date(value).toLocaleDateString('fr-FR') : '';
+
+    // ✅ Helper : nom complet de l'utilisateur "addedBy"
+    const formatUserName = (
+      user:
+        | { firstName?: string | null; lastName?: string | null; email?: string | null }
+        | null
+        | undefined,
+    ): string => {
+      if (!user) return '';
+      const fullName = [user.firstName, user.lastName]
+        .filter(Boolean)
+        .join(' ')
+        .trim();
+      return fullName || user.email || '';
+    };
 
     project.projectEmployees.forEach((pe, index) => {
       const e = pe.employee;
@@ -409,7 +431,12 @@ export class ProjectService {
         phone: e.phone ?? '',
         cnssNumber: e.cnssNumber ?? '',
         cinNumber: e.cinNumber ?? '',
-  
+        dailyRate: e.dailyRate != null ? Number(e.dailyRate) : '',
+        isActive: e.isActive ? 'Oui' : 'Non',
+        isProjectManager: pe.isProjectManager ? 'Oui' : 'Non',
+        assignedAt: formatDate(pe.assignedAt),
+        addedBy: formatUserName(e.addedBy),
+        createdAt: formatDate(e.createdAt),
       });
     });
 
@@ -418,7 +445,6 @@ export class ProjectService {
       if (rowNumber === 1) return;
       row.alignment = { vertical: 'middle' };
 
-      // Alternance de couleurs
       if (rowNumber % 2 === 0) {
         row.fill = {
           type: 'pattern',
@@ -427,16 +453,21 @@ export class ProjectService {
         };
       }
 
-      // Centrage des colonnes numériques / statuts
       [
         COL.INDEX,
-     
+        COL.IS_ACTIVE,
+        COL.IS_PROJECT_MANAGER,
+        COL.ASSIGNED_AT,
+        COL.CREATED_AT,
       ].forEach((colNumber) => {
         row.getCell(colNumber).alignment = { horizontal: 'center' };
       });
 
-      // Format monétaire sur la colonne "Tarif journalier"
-
+      // Format monétaire
+      const rateCell = row.getCell(COL.DAILY_RATE);
+      if (typeof rateCell.value === 'number') {
+        rateCell.numFmt = '#,##0.000 "DT"';
+      }
     });
 
     // ===== Auto-filter =====
@@ -445,7 +476,7 @@ export class ProjectService {
       to: { row: 1, column: sheet.columnCount },
     };
 
-    // ===== Ligne de totaux (optionnel) =====
+    // ===== Ligne de totaux =====
     const totalRow = sheet.addRow({
       firstName: `Total : ${project.projectEmployees.length} employé(s)`,
     });
