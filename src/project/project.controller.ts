@@ -201,21 +201,30 @@ async processSpecification(
       throw new NotFoundException('Impossible de générer le bordereau de prix');
     }
   }
-    @Get(':id/employees/export')
-  async exportEmployees(
-    @Param('id') id: string,
-    @Res({ passthrough: true }) res: Response,
-  ): Promise<StreamableFile> {
-    const { buffer, filename } =
-      await this.projectService.exportEmployeesToExcel(id);
+@Get(':id/employees/export')
+async exportEmployees(
+  @Param('id', ParseUUIDPipe) id: string,
+  @Res() res: Response,  // ✅ plus de passthrough
+): Promise<void> {
+  const { buffer, filename } =
+    await this.projectService.exportEmployeesToExcel(id);
 
-    res.set({
-      'Content-Type':
-        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      'Content-Disposition': `attachment; filename="${filename}"`,
-      'Content-Length': buffer.length.toString(),
-    });
+  // Échappement du filename (RFC 6266)
+  const asciiFilename = filename.replace(/[^\x20-\x7E]/g, '_');
+  const encodedFilename = encodeURIComponent(filename);
 
-    return new StreamableFile(buffer);
-  }
+  res.setHeader(
+    'Content-Type',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  );
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename="${asciiFilename}"; filename*=UTF-8''${encodedFilename}`,
+  );
+  res.setHeader('Content-Length', buffer.length.toString());
+  res.setHeader('Cache-Control', 'no-store');
+
+  // ✅ res.end() est plus fiable que StreamableFile + passthrough
+  res.end(buffer);
+}
 }

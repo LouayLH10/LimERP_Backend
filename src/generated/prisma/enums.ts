@@ -31,7 +31,8 @@ export const EmployeePosition = {
   STOREKEEPER: 'STOREKEEPER',
   LOGISTICS_MANAGER: 'LOGISTICS_MANAGER',
   SALES_REPRESENTATIVE: 'SALES_REPRESENTATIVE',
-  SUPERVISOR: 'SUPERVISOR'
+  SUPERVISOR: 'SUPERVISOR',
+  ASSEMBLER: 'ASSEMBLER'
 } as const
 
 export type EmployeePosition = (typeof EmployeePosition)[keyof typeof EmployeePosition]

@@ -92,6 +92,7 @@ enum EmployeePosition {
   LOGISTICS_MANAGER
   SALES_REPRESENTATIVE
   SUPERVISOR
+  ASSEMBLER
 }
 
 model Employee {
