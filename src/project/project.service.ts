@@ -24,6 +24,7 @@ const POSITION_LABELS: Record<string, string> = {
   LOGISTICS_MANAGER: 'Responsable logistique',
   SALES_REPRESENTATIVE: 'Commercial',
   SUPERVISOR: 'Superviseur',
+  ASSEMBLER: 'Monteur',
 };
 
 @Injectable()
