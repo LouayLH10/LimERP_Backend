@@ -746,8 +746,9 @@ export class ProjectAiService {
       ?.split(',')
       .map((m) => m.trim())
       .filter(Boolean);
-    return models && models.length > 0 ? models : this.defaultOpenRouterModels;
-  }
+return models && models.length > 0
+    ? models.slice(0, 1)
+    : ['google/gemma-4-31b-it:free'];   }
 
   private getBlobToken(): string {
     const token = process.env.BLOB_READ_WRITE_TOKEN;
