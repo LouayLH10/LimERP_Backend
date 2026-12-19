@@ -10,7 +10,6 @@ import { extname } from 'path';
 import pdfParse from 'pdf-parse';
 import mammoth from 'mammoth';
 import { get, del } from '@vercel/blob';
-import { waitUntil } from '@vercel/functions';
 import Handlebars from 'handlebars';
 
 import { PrismaService } from '../prisma/prisma.service';
@@ -680,8 +679,9 @@ const COMPONENT_LABELS: Record<keyof CostComponents, string> = {
 export class ProjectAiService {
   private readonly openRouterBaseUrl = 'https://openrouter.ai/api/v1';
 
-  // ✅ Un seul modèle par défaut : openrouter/free peut être très lent
-  private readonly defaultOpenRouterModels = ['openrouter/free'];
+  private readonly defaultOpenRouterModels = [
+    'openrouter/free',
+  ];
 
   private readonly DEFAULT_LOT_TECHNICIANS = 2;
   private readonly DEFAULT_LOT_LEADERS = 1;
@@ -690,11 +690,6 @@ export class ProjectAiService {
   private readonly FOURCHETTE_HAUTE = 1.25;
 
   private readonly TVA_RATE = 0.19;
-
-  // ✅ Budgets temps compatibles avec la limite Vercel (300s)
-  private readonly REQUEST_TIMEOUT_MS = 120_000; // 2 min max par appel HTTP
-  private readonly GLOBAL_BUDGET_MS = 240_000; // 4 min budget total
-  private readonly PDF_TIMEOUT_MS = 60_000; // 1 min max pour Puppeteer
 
   constructor(
     private readonly prisma: PrismaService,
@@ -731,8 +726,7 @@ export class ProjectAiService {
       },
       marge: n('TAUX_MARGE', 0.25),
       calage: n('COEFFICIENT_CALAGE', 1),
-      // ✅ Réduit de 65k à 30k pour accélérer la réponse IA
-      maxSpecChars: n('MAX_SPEC_CHARS', 30_000),
+      maxSpecChars: n('MAX_SPEC_CHARS', 65_000),
     };
   }
 
@@ -752,10 +746,7 @@ export class ProjectAiService {
       ?.split(',')
       .map((m) => m.trim())
       .filter(Boolean);
-    // ✅ On ne garde qu'un seul modèle pour éviter les retries en cascade
-    return models && models.length > 0
-      ? models.slice(0, 1)
-      : this.defaultOpenRouterModels;
+    return models && models.length > 0 ? models : this.defaultOpenRouterModels;
   }
 
   private getBlobToken(): string {
@@ -926,7 +917,6 @@ export class ProjectAiService {
     });
   }
 
-  // ✅ Méthode publique : répond immédiatement, analyse en arrière-plan
   async analyzeProject(projectId: string) {
     const project = await this.prisma.project.findUnique({
       where: { id: projectId },
@@ -952,40 +942,7 @@ export class ProjectAiService {
       },
     });
 
-    // ✅ Traitement en arrière-plan avec waitUntil (compatible Vercel)
-    waitUntil(
-      this.runAnalysisInBackground(analysis.id, projectId).catch((err) =>
-        console.error('[Project AI] Échec en arrière-plan:', err),
-      ),
-    );
-
-    return {
-      analysisId: analysis.id,
-      status: 'PROCESSING',
-      message:
-        "Analyse lancée en arrière-plan. Utilise GET /analyses/:id pour suivre l'avancement.",
-    };
-  }
-
-  // ✅ Logique métier déplacée ici pour être exécutée hors requête HTTP
-  private async runAnalysisInBackground(
-    analysisId: string,
-    projectId: string,
-  ): Promise<void> {
-    const t0 = Date.now();
-
     try {
-      const project = await this.prisma.project.findUnique({
-        where: { id: projectId },
-        include: { client: true, specification: true },
-      });
-
-      if (!project?.specification?.extractedText?.trim()) {
-        throw new Error('Projet ou cahier des charges introuvable.');
-      }
-    const extractedText: string = project.specification.extractedText;
-
-      const specification = project.specification;
       console.log(`[Project AI] Début de l'analyse : ${projectId}`);
 
       const analysisResult = await this.callOpenRouterForAnalysis({
@@ -993,14 +950,11 @@ export class ProjectAiService {
         projectDescription: project.description ?? '',
         location: project.location ?? '',
         clientName: (project.client as { name?: string })?.name ?? '',
-        extractedText,
+        extractedText: specification.extractedText,
+        // 👇 Nouvelles données du projet
         fixedDurationDays: project.durationDays,
         consommablesResponsible: project.consommablesResponsible,
       });
-
-      console.log(
-        `[Project AI] OpenRouter terminé en ${Date.now() - t0}ms`,
-      );
 
       this.validatePricingCoherence(analysisResult);
 
@@ -1049,6 +1003,7 @@ export class ProjectAiService {
           riskRate,
           accommodation: analysisResult.accommodation,
           transport: analysisResult.transport,
+          // 👇 Nouvelles données pour le chiffrage
           employeeDailyRate: project.employeeDailyRate,
           consommablesResponsible: project.consommablesResponsible,
           manutentionPercentage: project.manutentionPercentage,
@@ -1093,8 +1048,8 @@ export class ProjectAiService {
         `[Project AI] ${pricedLots.length} lot(s) chiffré(s), risque ${analysisResult.riskLevel} (${Math.round(riskRate * 100)} %), total HT = ${totalHT} TND, ratio MO = ${Math.round(labourRatio * 100)} %.`,
       );
 
-      await this.prisma.projectAIAnalysis.update({
-        where: { id: analysisId },
+      const saved = await this.prisma.projectAIAnalysis.update({
+        where: { id: analysis.id },
         data: {
           status: 'COMPLETED',
           summary: analysisResult.resumeProjet,
@@ -1144,9 +1099,17 @@ export class ProjectAiService {
             },
           },
         },
+        include: {
+          estimation: true,
+          workPhases: { orderBy: { order: 'asc' } },
+          workforce: true,
+          priceSchedule: true,
+        },
       });
 
-      // Création du devis (hors requête HTTP, donc pas de timeout ici)
+      let createdQuote: Awaited<ReturnType<QuotesService['create']>> | null =
+        null;
+
       try {
         const quoteLines = this.buildQuoteLines(pricedLots, totalHT);
 
@@ -1154,7 +1117,7 @@ export class ProjectAiService {
           const validUntil = new Date();
           validUntil.setDate(validUntil.getDate() + 30);
 
-          await this.quotesService.create({
+          createdQuote = await this.quotesService.create({
             clientId: project.clientId,
             projectId: project.id,
             validUntil: validUntil.toISOString(),
@@ -1169,15 +1132,19 @@ export class ProjectAiService {
         );
       }
 
-      console.log(
-        `[Project AI] Analyse ${analysisId} terminée en ${Date.now() - t0}ms`,
-      );
+      return {
+        ...saved,
+        quote: createdQuote,
+        avertissementPrix: `Estimation indicative, calculée lot par lot : main-d'œuvre ${project.employeeDailyRate || r.mainOeuvre} TND/jour pour TOUS les employés du chantier, consommables ${project.consommablesResponsible === 'client' ? '0 (fournis par le client)' : `${Math.round(r.consommables * 100)} %`}, logement ${r.logementNuit} TND/personne/nuit, logistique ${r.logistique} TND/personne/jour, manutention ${project.manutentionPercentage ? `${Math.round(project.manutentionPercentage * 100)} %` : 'au tarif journalier'}, aléas ${Math.round(riskRate * 100)} % (niveau de risque ${analysisResult.riskLevel}) et marge ${Math.round(r.marge * 100)} %. À valider avant la création du devis.`,
+        hypotheses,
+        informationsManquantes: analysisResult.missingInformation,
+      };
     } catch (error) {
-      console.error(`[Project AI] Échec de l'analyse ${analysisId}`, error);
+      console.error(`[Project AI] Échec de l'analyse ${analysis.id}`, error);
 
       await this.prisma.projectAIAnalysis
         .update({
-          where: { id: analysisId },
+          where: { id: analysis.id },
           data: { status: 'FAILED' },
         })
         .catch((updateError) => {
@@ -1186,6 +1153,17 @@ export class ProjectAiService {
             updateError,
           );
         });
+
+      if (
+        error instanceof BadRequestException ||
+        error instanceof NotFoundException
+      ) {
+        throw error;
+      }
+
+      throw new InternalServerErrorException(
+        'Échec de l’analyse IA. Consulte les logs du serveur NestJS pour identifier la cause.',
+      );
     }
   }
 
@@ -1291,9 +1269,11 @@ export class ProjectAiService {
 
     const days = lot.durationDays;
 
+    // Main-d'œuvre : utilise le tarif spécifique du projet si fourni
     const dailyRate = ctx.employeeDailyRate || r.mainOeuvre;
     const labour = headcount * days * dailyRate * ctx.hoursFactor;
 
+    // Consommables : 0 si le client les fournit
     const consumables =
       ctx.consommablesResponsible === 'client' ? 0 : labour * r.consommables;
 
@@ -1302,6 +1282,7 @@ export class ProjectAiService {
     const accommodation = accommodationQty * r.logementNuit;
     const logistics = logisticsQty * r.logistique;
 
+    // Manutention : forfaitaire en % si spécifié, sinon via l'IA
     let handling = 0;
     let handlingLines: HandlingLine[] = [];
 
@@ -1695,40 +1676,26 @@ export class ProjectAiService {
     const puppeteer = (await import('puppeteer-core')).default;
     const chromium = (await import('@sparticuz/chromium')).default;
 
-    // ✅ Options réduisant le temps de démarrage et la mémoire
     const browser = await puppeteer.launch({
-      args: [
-        ...chromium.args,
-        '--no-sandbox',
-        '--disable-setuid-sandbox',
-        '--disable-dev-shm-usage',
-        '--single-process',
-        '--no-zygote',
-      ],
+      args: chromium.args,
       executablePath: await chromium.executablePath(),
-      headless: 'shell',
     });
 
     try {
       const page = await browser.newPage();
-
-      // ✅ On n'attend pas les fonts externes (Google Fonts) qui peuvent bloquer
-      await page.setContent(html, {
-        waitUntil: 'domcontentloaded',
-        timeout: 30_000,
-      });
+      await page.setContent(html, { waitUntil: 'load', timeout: 45_000 });
+      await page.evaluate(() => (document as any).fonts?.ready);
 
       const pdf = await page.pdf({
         format: 'A4',
         printBackground: true,
         preferCSSPageSize: true,
         margin: { top: '12mm', right: '12mm', bottom: '12mm', left: '12mm' },
-        timeout: this.PDF_TIMEOUT_MS,
       });
 
       return Buffer.from(pdf);
     } finally {
-      await browser.close().catch(() => undefined);
+      await browser.close();
     }
   }
 
@@ -2013,6 +1980,7 @@ Tu réponds exclusivement au format JSON demandé.
       input.extractedText,
     );
 
+    // Ajout des contraintes spécifiques au projet
     let projectConstraints = '';
     if (input.fixedDurationDays) {
       projectConstraints += `\n- Durée imposée : ${input.fixedDurationDays} jours (RESPECTE STRICTEMENT cette durée).`;
@@ -2107,8 +2075,7 @@ ${specText}
     return this.callOpenRouterApi<AIResult>({
       prompt,
       systemPrompt,
-      // ✅ Réduit de 16k à 8k pour accélérer la génération
-      maxTokens: 8_000,
+      maxTokens: 16000,
       validate: (parsed) => {
         const result = this.normalizeAnalysisResult(parsed);
 
@@ -2160,26 +2127,11 @@ ${text.slice(-tailSize)}`,
     const referer =
       this.config.get<string>('APP_URL') ?? 'http://localhost:3000';
 
-    const startedAt = Date.now();
     let lastError = 'erreur inconnue';
 
     for (const model of this.getOpenRouterModels()) {
       for (let attempt = 1; attempt <= 2; attempt++) {
-        // ✅ Budget global : on abandonne avant la limite Vercel
-        if (Date.now() - startedAt > this.GLOBAL_BUDGET_MS) {
-          lastError = 'budget temps épuisé';
-          console.warn('[OpenRouter] Budget global épuisé, abandon.');
-          break;
-        }
-
         const useJsonMode = attempt === 1;
-        const remaining = Math.max(
-          5_000,
-          Math.min(
-            this.REQUEST_TIMEOUT_MS,
-            this.GLOBAL_BUDGET_MS - (Date.now() - startedAt),
-          ),
-        );
 
         try {
           const response = await fetch(url, {
@@ -2190,8 +2142,7 @@ ${text.slice(-tailSize)}`,
               'HTTP-Referer': referer,
               'X-Title': 'LIM ERP Backend',
             },
-            // ✅ Timeout réduit : 2 min max au lieu de 15 min
-            signal: AbortSignal.timeout(remaining),
+            signal: AbortSignal.timeout(900_000),
             body: JSON.stringify({
               model,
               temperature: 0,
@@ -2223,8 +2174,7 @@ ${text.slice(-tailSize)}`,
             }
             if (response.status === 404) break;
             if (response.status === 429) {
-              // ✅ Backoff réduit
-              await sleep(2_000 * attempt);
+              await sleep(4000 * attempt);
             }
             continue;
           }
@@ -2254,25 +2204,12 @@ ${text.slice(-tailSize)}`,
 
           const parsed = extractJson(content);
           const result = validate ? validate(parsed) : (parsed as T);
-          console.log(
-            `[OpenRouter] ${model}: JSON valide reçu en ${Date.now() - startedAt}ms.`,
-          );
+          console.log(`[OpenRouter] ${model}: JSON valide reçu.`);
           return result;
         } catch (error: any) {
           if (error instanceof InternalServerErrorException) throw error;
           lastError = `${model}: ${error?.message ?? error}`;
           console.warn('[OpenRouter] Essai échoué :', lastError);
-
-          // ✅ Pas de retry sur timeout/abort : on perd du temps
-          if (
-            error?.name === 'TimeoutError' ||
-            error?.name === 'AbortError'
-          ) {
-            console.warn(
-              '[OpenRouter] Timeout détecté, arrêt des tentatives.',
-            );
-            break;
-          }
         }
       }
     }
