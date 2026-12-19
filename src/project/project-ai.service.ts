@@ -746,9 +746,8 @@ export class ProjectAiService {
       ?.split(',')
       .map((m) => m.trim())
       .filter(Boolean);
-return models && models.length > 0
-    ? models.slice(0, 1)
-    : ['google/gemma-4-31b-it:free'];   }
+    return models && models.length > 0 ? models : this.defaultOpenRouterModels;
+  }
 
   private getBlobToken(): string {
     const token = process.env.BLOB_READ_WRITE_TOKEN;
@@ -935,6 +934,8 @@ return models && models.length > 0
       );
     }
 
+    const extractedText: string = specification.extractedText;
+
     const analysis = await this.prisma.projectAIAnalysis.create({
       data: {
         projectId,
@@ -951,7 +952,7 @@ return models && models.length > 0
         projectDescription: project.description ?? '',
         location: project.location ?? '',
         clientName: (project.client as { name?: string })?.name ?? '',
-        extractedText: specification.extractedText,
+        extractedText,
         // 👇 Nouvelles données du projet
         fixedDurationDays: project.durationDays,
         consommablesResponsible: project.consommablesResponsible,
@@ -2131,6 +2132,9 @@ ${text.slice(-tailSize)}`,
     let lastError = 'erreur inconnue';
 
     for (const model of this.getOpenRouterModels()) {
+      // ✅ currentMaxTokens : permet d'augmenter le budget au retry
+      let currentMaxTokens = maxTokens;
+
       for (let attempt = 1; attempt <= 2; attempt++) {
         const useJsonMode = attempt === 1;
 
@@ -2147,7 +2151,9 @@ ${text.slice(-tailSize)}`,
             body: JSON.stringify({
               model,
               temperature: 0,
-              max_tokens: maxTokens,
+              max_tokens: currentMaxTokens,
+              // ✅ Limiter l'effort de reasoning pour laisser des tokens au contenu
+              reasoning: { effort: 'low' },
               ...(useJsonMode
                 ? { response_format: { type: 'json_object' } }
                 : {}),
@@ -2187,6 +2193,31 @@ ${text.slice(-tailSize)}`,
               ? choice.message.content
               : '';
 
+          // =====================================================
+          // ✅ DÉTECTION : budget épuisé par le reasoning
+          // =====================================================
+          const finishReason = choice?.finish_reason;
+          const hasContent =
+            typeof content === 'string' && content.trim().length > 0;
+
+          if (finishReason === 'length' && !hasContent) {
+            lastError = `${model}: budget épuisé par le reasoning (finish_reason=length, content vide)`;
+            console.warn(
+              `[OpenRouter] ${lastError}, tentative d'augmentation de max_tokens...`,
+            );
+
+            // Retry unique avec double budget
+            if (attempt === 1) {
+              currentMaxTokens = Math.min(16384, maxTokens * 2);
+              console.log(
+                `[OpenRouter] Retry avec max_tokens=${currentMaxTokens} (au lieu de ${maxTokens})`,
+              );
+              continue;
+            }
+            // Le deuxième essai échoue aussi, passer au modèle suivant
+            continue;
+          }
+
           if (!content.trim()) {
             lastError = `${model}: réponse vide (finish_reason=${choice?.finish_reason})`;
             console.warn(
@@ -2197,7 +2228,7 @@ ${text.slice(-tailSize)}`,
             continue;
           }
 
-          if (choice?.finish_reason === 'length') {
+          if (finishReason === 'length') {
             console.warn(
               `[OpenRouter] ${model}: réponse tronquée (max_tokens atteint).`,
             );
