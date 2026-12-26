@@ -225,16 +225,22 @@ async exportEmployeesToExcel(projectId: string): Promise<{ buffer: Buffer; filen
 
   const workbook = new ExcelJS.Workbook();
   const sheet = workbook.addWorksheet('Liste Personnel', {
-    pageSetup: { paperSize: 9, orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
+    pageSetup: {
+      paperSize: 9,
+      orientation: 'portrait',
+      fitToPage: true,
+      fitToWidth: 1,
+      fitToHeight: 0,
+    },
   });
 
-  // Configuration des colonnes (5 colonnes)
+  // Configuration des colonnes
   sheet.columns = [
     { key: 'index', width: 6 },     // A : N°
-    { key: 'name', width: 35 },     // B : Nom & Prénom
-    { key: 'position', width: 25 }, // C : Qualification
-    { key: 'phone', width: 20 },    // D : N° TEL
-    { key: 'cin', width: 15 },      // E : CIN
+    { key: 'name', width: 30 },     // B : Nom & Prénom
+    { key: 'position', width: 22 }, // C : Qualification
+    { key: 'phone', width: 18 },    // D : N° TEL
+    { key: 'cin', width: 16 },      // E : CIN
   ];
 
   // --- 1. EN-TÊTE IMAGE ---
@@ -249,97 +255,131 @@ async exportEmployeesToExcel(projectId: string): Promise<{ buffer: Buffer; filen
       extension: 'png',
     });
 
-    // Fusion des cellules (Lignes 1 à 5, Colonnes A à E)
     sheet.mergeCells('A1:E5');
-    
-    // Insertion de l'image sur ces cellules fusionnées
     sheet.addImage(imageId, {
-      tl: { col: 0, row: 0 }, 
+      tl: { col: 0, row: 0 },
       br: { col: 5, row: 5 },
-      editAs: 'oneCell', 
+      editAs: 'oneCell',
     } as any);
 
-    // Hauteur des lignes de l'image
     for (let i = 1; i <= 5; i++) {
-      sheet.getRow(i).height = 25; 
+      sheet.getRow(i).height = 25;
     }
   } catch (error) {
-    console.warn('Impossible de charger l\'image d\'en-tête :', error);
+    console.warn("Impossible de charger l'image d'en-tête :", error);
     sheet.mergeCells('A1:E1');
     sheet.getCell('A1').value = 'SOCIETE LOUAY INDUSTRIE ET MAINTENANCE';
     sheet.getCell('A1').font = { name: 'Times New Roman', size: 16, bold: true };
     sheet.getCell('A1').alignment = { horizontal: 'center' };
   }
 
-  // --- 2. INFORMATIONS CLIENT & DATE ---
-  sheet.addRow([]); // Ligne 6 vide
-  
-  const clientCell = sheet.getCell('A7');
-  clientCell.value = `Client : ${project.client?.companyName || 'N/A'}`;
-  clientCell.font = { name: 'Times New Roman', size: 11, bold: true };
+  // --- 2. LIGNE 6 VIDE ---
+  sheet.addRow([]);
 
-  // Date (fusion D7:E7)
-  sheet.mergeCells('D7:E7');
-  const dateCell = sheet.getCell('D7');
+  // --- 3. LIGNE 7 : Titre + Date + Client (exactement comme sur l'image) ---
+  sheet.getRow(7).height = 22;
+
+  const titleCell = sheet.getCell('A7');
+  titleCell.value = 'Liste personnels';
+  titleCell.font = { name: 'Times New Roman', size: 12, bold: true, italic: true };
+  titleCell.alignment = { horizontal: 'left', vertical: 'middle' };
+
+  // Date centrée dans le tableau
+  sheet.mergeCells('C7:D7');
+  const dateCell = sheet.getCell('C7');
   const today = new Date().toLocaleDateString('fr-FR');
   dateCell.value = `Date: ${today}`;
-  dateCell.font = { name: 'Times New Roman', size: 11, italic: true };
-  dateCell.alignment = { horizontal: 'right' };
+  dateCell.font = { name: 'Times New Roman', size: 11, bold: true, italic: true };
+  dateCell.alignment = { horizontal: 'center', vertical: 'middle' };
 
-  // --- 3. TABLEAU DE DONNÉES ---
-  // Ligne 8 : En-têtes du tableau
+  // Client à droite
+  const clientCell = sheet.getCell('E7');
+  clientCell.value = `Client : ${project.client?.companyName || 'N/A'}`;
+  clientCell.font = { name: 'Times New Roman', size: 11, bold: true, italic: true };
+  clientCell.alignment = { horizontal: 'right', vertical: 'middle' };
+
+  // --- 4. LIGNE 8 : EN-TÊTES DU TABLEAU ---
   const headerRow = sheet.getRow(8);
   headerRow.values = ['N°', 'Nom & Prénom', 'Qualification', 'N° TEL', 'CIN'];
+  headerRow.height = 30;
+
   headerRow.eachCell((cell) => {
-    cell.font = { name: 'Times New Roman', size: 11, bold: true };
-    cell.alignment = { horizontal: 'center', vertical: 'middle' };
-    cell.border = {
-      top: { style: 'thin' }, left: { style: 'thin' },
-      bottom: { style: 'thin' }, right: { style: 'thin' },
-    };
-    // ✅ Fond bleu clair pour l'en-tête du tableau (comme sur la capture)
+    cell.font = { name: 'Times New Roman', size: 11, bold: true, italic: true };
+    cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
     cell.fill = {
       type: 'pattern',
       pattern: 'solid',
-      fgColor: { argb: 'FFD9E1F2' },
+      fgColor: { argb: 'FFD9E2F3' }, // Bleu clair exact de la capture
+    };
+    cell.border = {
+      top: { style: 'medium' },
+      left: { style: 'medium' },
+      bottom: { style: 'medium' },
+      right: { style: 'medium' },
     };
   });
-  
-  // Hauteur de l'en-tête
-  headerRow.height = 40;
 
-  // Lignes de données (à partir de la ligne 9)
+  // --- 5. LIGNES DE DONNÉES (à partir de la ligne 9) ---
   project.projectEmployees.forEach((pe, index) => {
     const e = pe.employee;
-    const row = sheet.addRow([
+    const rowNumber = 9 + index;
+    const row = sheet.getRow(rowNumber);
+
+    row.values = [
       index + 1,
       `${e.lastName.toUpperCase()} ${e.firstName}`,
       POSITION_LABELS[e.position] || e.position,
       e.phone || '',
       e.cinNumber || '',
-    ]);
+    ];
 
-    // Style de chaque cellule
-    row.eachCell((cell) => {
-      cell.font = { name: 'Times New Roman', size: 11 };
-      cell.alignment = { vertical: 'middle', horizontal: 'left' };
-      cell.border = {
-        top: { style: 'thin' }, left: { style: 'thin' },
-        bottom: { style: 'thin' }, right: { style: 'thin' },
+    row.height = 28;
+
+    // Appliquer le style à chaque cellule
+    for (let col = 1; col <= 5; col++) {
+      const cell = row.getCell(col);
+      cell.font = {
+        name: 'Times New Roman',
+        size: 11,
+        bold: col === 1 || col === 2 || col === 3, // N°, Nom, Qualification en gras (comme sur l'image)
+        italic: col === 3, // Qualification en italique/gras
       };
-    });
+      cell.alignment = { horizontal: 'center', vertical: 'middle' };
+      cell.border = {
+        top: { style: 'thin' },
+        left: { style: 'medium' },
+        bottom: { style: 'thin' },
+        right: { style: 'medium' },
+      };
+    }
 
-    // Centrer la colonne N°
-    row.getCell(1).alignment = { horizontal: 'center', vertical: 'middle' };
+    // Bordure supérieure medium sur la première ligne de données
+    if (index === 0) {
+      for (let col = 1; col <= 5; col++) {
+        row.getCell(col).border = {
+          ...row.getCell(col).border,
+          top: { style: 'medium' },
+        };
+      }
+    }
 
-    // Hauteur de chaque ligne de données
-    row.height = 30;
+    // Bordure inférieure medium sur la dernière ligne de données
+    if (index === project.projectEmployees.length - 1) {
+      for (let col = 1; col <= 5; col++) {
+        row.getCell(col).border = {
+          ...row.getCell(col).border,
+          bottom: { style: 'medium' },
+        };
+      }
+    }
   });
 
-  // --- 4. GÉNÉRATION DU FICHIER ---
+  // --- 6. GÉNÉRATION DU FICHIER ---
   const safeName = project.name
-    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-zA-Z0-9-_]+/g, '_').slice(0, 50) || 'projet';
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9-_]+/g, '_')
+    .slice(0, 50) || 'projet';
   const dateStr = new Date().toISOString().slice(0, 10);
 
   const arrayBuffer = await workbook.xlsx.writeBuffer();
