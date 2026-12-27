@@ -1,0 +1,7 @@
+{
+  "functions": {
+    "api/**": {
+      "includeFiles": "backend/node_modules/pdfkit/js/standard-fonts/**"
+    }
+  }
+}
