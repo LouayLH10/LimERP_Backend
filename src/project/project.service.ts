@@ -10,7 +10,11 @@ import { UpdateProjectDto } from './dto/update-project.dto';
 import ExcelJS from 'exceljs';
 import PDFDocument from 'pdfkit';
 import { get } from '@vercel/blob';
-
+import 'pdfkit/js/standard-fonts/Helvetica.cjs';
+import 'pdfkit/js/standard-fonts/Helvetica-Bold.cjs';
+import 'pdfkit/js/standard-fonts/Times-Roman.cjs';
+import 'pdfkit/js/standard-fonts/Times-Bold.cjs';
+import 'pdfkit/js/standard-fonts/Times-Italic.cjs';
 // Map pour traduire les enums Prisma en français (Qualification)
 const POSITION_LABELS: Record<string, string> = {
   TEAM_LEADER: "Chef d'équipe",

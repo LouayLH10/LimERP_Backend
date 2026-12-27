@@ -1,0 +1,1 @@
+declare module 'pdfkit/js/standard-fonts/*.cjs';

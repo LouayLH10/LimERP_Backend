@@ -1,7 +1,0 @@
-{
-  "functions": {
-    "src/main.ts": {
-      "includeFiles": "node_modules/pdfkit/js/standard-fonts/**"
-    }
-  }
-}
