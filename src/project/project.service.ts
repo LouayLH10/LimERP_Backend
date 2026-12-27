@@ -13,6 +13,7 @@ import { get } from '@vercel/blob';
 import 'pdfkit/standard-fonts/Helvetica';
 import 'pdfkit/standard-fonts/HelveticaBold';
 import 'pdfkit/standard-fonts/TimesBold';
+import 'pdfkit/standard-fonts/TimesRoman';
 import 'pdfkit/standard-fonts/TimesItalic';
 // Map pour traduire les enums Prisma en français (Qualification)
 const POSITION_LABELS: Record<string, string> = {
