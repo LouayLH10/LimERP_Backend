@@ -625,17 +625,7 @@ async exportEmployeesCinPdf(projectId: string): Promise<{ buffer: Buffer; filena
         drawDashedLine(slotBottom - 4);
       });
 
-      // Numéro de page
-      doc
-        .font('Times-Roman')
-        .fontSize(8)
-        .fillColor('#666')
-        .text(
-          `Page ${pageIndex + 1}`,
-          MARGIN,
-          PAGE_H - MARGIN + 8,
-          { width: CONTENT_W, align: 'center' },
-        );
+
     };
 
     const totalPages = Math.ceil(
