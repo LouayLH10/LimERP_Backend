@@ -658,7 +658,7 @@ private getBlobToken(): string {
   const token = process.env.BLOB_READ_WRITE_TOKEN;
   if (!token) {
     throw new InternalServerErrorException(
-     process.env.BLOB_READ_WRITE_TOKEN,
+      "Le token BLOB_READ_WRITE_TOKEN n'est pas configuré dans le fichier .env.",
     );
   }
   return token;

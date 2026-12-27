@@ -227,7 +227,7 @@ async exportEmployees(
   // ✅ res.end() est plus fiable que StreamableFile + passthrough
   res.end(buffer);
 }
-@Get('projects/:projectId/employees-cin-pdf')
+@Get(':projectId/employees-cin-pdf')
 async employeesCinPdf(@Param('projectId') projectId: string, @Res() res: Response) {
   const { buffer, filename } = await this.projectService.exportEmployeesCinPdf(projectId);
   res.set({
