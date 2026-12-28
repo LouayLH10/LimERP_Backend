@@ -433,29 +433,15 @@ async exportEmployeesCinPdf(projectId: string): Promise<{ buffer: Buffer; filena
 
   if (!project) throw new NotFoundException('Projet introuvable.');
 
-  // ✅ Type guard : garantit que les deux champs CIN sont des string non vides
-  type EmployeeCandidate = any & {
-    cinCardFrontImage: string;
-    cinCardBackImage: string;
-  };
+  const employees = project.projectEmployees.map((pe) => pe.employee);
 
-  const candidates: EmployeeCandidate[] = project.projectEmployees
-    .map((pe) => pe.employee)
-    .filter((e): e is EmployeeCandidate =>
-      typeof e.cinCardFrontImage === 'string' &&
-      e.cinCardFrontImage.trim().length > 0 &&
-      typeof e.cinCardBackImage === 'string' &&
-      e.cinCardBackImage.trim().length > 0,
-    );
-
-  if (candidates.length === 0) {
-    throw new BadRequestException(
-      "Aucun employé du projet ne possède les deux images de carte CIN (recto et verso).",
-    );
+  if (employees.length === 0) {
+    throw new BadRequestException('Aucun employé dans ce projet.');
   }
 
   // ✅ Charger les buffers des images (Vercel Blob privé ou URL publique)
-  const loadImageBuffer = async (url: string): Promise<Buffer | null> => {
+  const loadImageBuffer = async (url?: string | null): Promise<Buffer | null> => {
+    if (!url || !url.trim()) return null;
     try {
       if (url.startsWith('https://') && url.includes('.blob.vercel-storage.com/')) {
         const result = await get(url, {
@@ -481,27 +467,19 @@ async exportEmployeesCinPdf(projectId: string): Promise<{ buffer: Buffer; filena
     }
   };
 
-  // Précharger toutes les images ; si une face manque au chargement → on ignore l'employé
+  // ✅ Précharger les images ; null si absente ou illisible
   const employeesWithImages: Array<{
-    employee: EmployeeCandidate;
-    front: Buffer;
-    back: Buffer;
+    employee: any;
+    front: Buffer | null;
+    back: Buffer | null;
   }> = [];
 
-  for (const employee of candidates) {
+  for (const employee of employees) {
     const [front, back] = await Promise.all([
       loadImageBuffer(employee.cinCardFrontImage),
       loadImageBuffer(employee.cinCardBackImage),
     ]);
-    if (front && back) {
-      employeesWithImages.push({ employee, front, back });
-    }
-  }
-
-  if (employeesWithImages.length === 0) {
-    throw new BadRequestException(
-      'Impossible de charger les images CIN des employés.',
-    );
+    employeesWithImages.push({ employee, front, back });
   }
 
   // --- GÉNÉRATION PDF ---
@@ -604,7 +582,7 @@ async exportEmployeesCinPdf(projectId: string): Promise<{ buffer: Buffer; filena
         const leftX = MARGIN + (CONTENT_W - totalImgsW) / 2;
 
         const drawCard = (
-          buf: Buffer,
+          buf: Buffer | null,
           x: number,
           y: number,
           caption: string,
@@ -621,14 +599,34 @@ async exportEmployeesCinPdf(projectId: string): Promise<{ buffer: Buffer; filena
             .stroke()
             .restore();
 
-          try {
-            doc.image(buf, x + 2, y + 2, {
-              fit: [finalW - 4, finalH - 4],
-              align: 'center',
-              valign: 'center',
-            });
-          } catch (err) {
-            console.warn('[Project AI] Image CIN illisible:', err);
+          if (buf) {
+            try {
+              doc.image(buf, x + 2, y + 2, {
+                fit: [finalW - 4, finalH - 4],
+                align: 'center',
+                valign: 'center',
+              });
+            } catch (err) {
+              console.warn('[Project AI] Image CIN illisible:', err);
+              doc
+                .font('Times-Italic')
+                .fontSize(8)
+                .fillColor('#999')
+                .text('Image non disponible', x, y + finalH / 2 - 4, {
+                  width: finalW,
+                  align: 'center',
+                });
+            }
+          } else {
+            // ✅ Pas d'image → cadre vide avec mention
+            doc
+              .font('Times-Italic')
+              .fontSize(8)
+              .fillColor('#999')
+              .text('Image non disponible', x, y + finalH / 2 - 4, {
+                width: finalW,
+                align: 'center',
+              });
           }
 
           doc
@@ -647,8 +645,6 @@ async exportEmployeesCinPdf(projectId: string): Promise<{ buffer: Buffer; filena
         // Ligne pointillée de séparation entre slots
         drawDashedLine(slotBottom - 4);
       });
-
-
     };
 
     const totalPages = Math.ceil(
