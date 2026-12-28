@@ -230,6 +230,29 @@ async exportEmployeesToExcel(projectId: string): Promise<{ buffer: Buffer; filen
 
   if (!project) throw new NotFoundException('Project not found');
 
+  // ✅ Tri : Chef d'équipe (TEAM_LEADER) en premier, puis les autres par ordre alphabétique du poste
+  const sortedAssignments = [...project.projectEmployees].sort((a, b) => {
+    const posA = a.employee.position ?? '';
+    const posB = b.employee.position ?? '';
+
+    // Priorité 0 pour TEAM_LEADER, 1 pour les autres
+    const priorityA = posA === 'TEAM_LEADER' ? 0 : 1;
+    const priorityB = posB === 'TEAM_LEADER' ? 0 : 1;
+
+    if (priorityA !== priorityB) return priorityA - priorityB;
+
+    // À priorité égale : trier par label de qualification (alphabétique)
+    const labelA = POSITION_LABELS[posA] || posA;
+    const labelB = POSITION_LABELS[posB] || posB;
+    const cmpPos = labelA.localeCompare(labelB, 'fr', { sensitivity: 'base' });
+    if (cmpPos !== 0) return cmpPos;
+
+    // Si même poste : trier par nom & prénom
+    const nameA = `${(a.employee.lastName || '').toUpperCase()} ${a.employee.firstName || ''}`.trim();
+    const nameB = `${(b.employee.lastName || '').toUpperCase()} ${b.employee.firstName || ''}`.trim();
+    return nameA.localeCompare(nameB, 'fr', { sensitivity: 'base' });
+  });
+
   const workbook = new ExcelJS.Workbook();
   const sheet = workbook.addWorksheet('Liste Personnel', {
     pageSetup: {
@@ -327,7 +350,7 @@ async exportEmployeesToExcel(projectId: string): Promise<{ buffer: Buffer; filen
   });
 
   // --- 5. LIGNES DE DONNÉES (à partir de la ligne 9) ---
-  project.projectEmployees.forEach((pe, index) => {
+  sortedAssignments.forEach((pe, index) => {
     const e = pe.employee;
     const rowNumber = 9 + index;
     const row = sheet.getRow(rowNumber);
@@ -371,7 +394,7 @@ async exportEmployeesToExcel(projectId: string): Promise<{ buffer: Buffer; filen
     }
 
     // Bordure inférieure medium sur la dernière ligne de données
-    if (index === project.projectEmployees.length - 1) {
+    if (index === sortedAssignments.length - 1) {
       for (let col = 1; col <= 5; col++) {
         row.getCell(col).border = {
           ...row.getCell(col).border,
