@@ -237,4 +237,14 @@ async employeesCinPdf(@Param('projectId') projectId: string, @Res() res: Respons
   });
   res.end(buffer);
 }
+@Get(':projectId/employees-without-cnss-cin-pdf')
+async employeesWithoutCnssCinPdf(@Param('projectId') projectId: string, @Res() res: Response) {
+  const { buffer, filename } = await this.projectService.exportEmployeesWithoutCnssCinPdf(projectId);
+  res.set({
+    'Content-Type': 'application/pdf',
+    'Content-Disposition': `attachment; filename="${filename}"`,
+    'Content-Length': buffer.length,
+  });
+  res.end(buffer);
+}
 }

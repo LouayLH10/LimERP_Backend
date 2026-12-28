@@ -648,6 +648,262 @@ async exportEmployeesCinPdf(projectId: string): Promise<{ buffer: Buffer; filena
     filename: `CIN_Employes_${safeName}_${dateStr}.pdf`,
   };
 }
+async exportEmployeesWithoutCnssCinPdf(projectId: string): Promise<{ buffer: Buffer; filename: string }> {
+  const project = await this.prisma.project.findUnique({
+    where: { id: projectId },
+    include: {
+      client: true,
+      projectEmployees: {
+        include: { employee: true },
+        orderBy: { assignedAt: 'asc' },
+      },
+    },
+  });
+
+  if (!project) throw new NotFoundException('Projet introuvable.');
+
+  // ✅ Type guard : garantit que les deux champs CIN sont des string non vides
+  //    ET que l'employé n'a PAS de numéro CNSS renseigné
+  type EmployeeCandidate = any & {
+    cinCardFrontImage: string;
+    cinCardBackImage: string;
+  };
+
+  const candidates: EmployeeCandidate[] = project.projectEmployees
+    .map((pe) => pe.employee)
+    .filter((e): e is EmployeeCandidate => {
+      const hasNoCnss =
+        !e.cnssNumber || String(e.cnssNumber).trim().length === 0;
+      return (
+        hasNoCnss &&
+        typeof e.cinCardFrontImage === 'string' &&
+        e.cinCardFrontImage.trim().length > 0 &&
+        typeof e.cinCardBackImage === 'string' &&
+        e.cinCardBackImage.trim().length > 0
+      );
+    });
+
+  if (candidates.length === 0) {
+    throw new BadRequestException(
+      "Aucun employé du projet ne possède les deux images de carte CIN (recto et verso) sans numéro CNSS renseigné.",
+    );
+  }
+
+  // ✅ Charger les buffers des images (Vercel Blob privé ou URL publique)
+  const loadImageBuffer = async (url: string): Promise<Buffer | null> => {
+    try {
+      if (url.startsWith('https://') && url.includes('.blob.vercel-storage.com/')) {
+        const result = await get(url, {
+          access: 'private',
+          token: this.getBlobToken(),
+        });
+        if (!result || result.statusCode !== 200 || !result.stream) return null;
+
+        const chunks: Buffer[] = [];
+        for await (const chunk of result.stream) {
+          chunks.push(Buffer.from(chunk));
+        }
+        return Buffer.concat(chunks);
+      }
+
+      // URL publique classique
+      const res = await fetch(url);
+      if (!res.ok) return null;
+      return Buffer.from(await res.arrayBuffer());
+    } catch (err) {
+      console.warn('[Project AI] Impossible de charger image CIN:', url, err);
+      return null;
+    }
+  };
+
+  // Précharger toutes les images ; si une face manque au chargement → on ignore l'employé
+  const employeesWithImages: Array<{
+    employee: EmployeeCandidate;
+    front: Buffer;
+    back: Buffer;
+  }> = [];
+
+  for (const employee of candidates) {
+    const [front, back] = await Promise.all([
+      loadImageBuffer(employee.cinCardFrontImage),
+      loadImageBuffer(employee.cinCardBackImage),
+    ]);
+    if (front && back) {
+      employeesWithImages.push({ employee, front, back });
+    }
+  }
+
+  if (employeesWithImages.length === 0) {
+    throw new BadRequestException(
+      'Impossible de charger les images CIN des employés.',
+    );
+  }
+
+  // --- GÉNÉRATION PDF ---
+  const doc = new PDFDocument({
+    size: 'A4',
+    margin: 36,
+    autoFirstPage: false,
+  });
+
+  const chunks: Buffer[] = [];
+  doc.on('data', (c) => chunks.push(c));
+
+  const pdfBuffer = await new Promise<Buffer>((resolve, reject) => {
+    doc.on('end', () => resolve(Buffer.concat(chunks)));
+    doc.on('error', reject);
+
+    const PAGE_W = 595.28; // A4 portrait en points
+    const PAGE_H = 841.89;
+    const MARGIN = 36;
+    const CONTENT_W = PAGE_W - MARGIN * 2;
+
+    const EMPLOYEES_PER_PAGE = 3;
+    const TOTAL_SLOTS = EMPLOYEES_PER_PAGE;
+
+    // Layout d'un slot employé (1/3 de page)
+    const HEADER_H = 40;
+    const SLOT_AREA_H = (PAGE_H - MARGIN * 2 - HEADER_H) / TOTAL_SLOTS;
+    const CARD_W = CONTENT_W * 0.46;          // largeur d'un rectangle CIN
+    const CARD_H = CARD_W * 0.63;             // ratio carte d'identité (~85.6/54)
+    const CARD_GAP = 16;
+
+    // Style tableau : bordures fines dashed/pointillées entre les lignes
+    const drawDashedLine = (y: number) => {
+      doc.save();
+      doc.strokeColor('#000000').lineWidth(0.8).dash(3, { space: 3 });
+      doc.moveTo(MARGIN, y).lineTo(PAGE_W - MARGIN, y).stroke();
+      doc.restore();
+    };
+
+    const drawPage = (pageIndex: number) => {
+      doc.addPage();
+      doc.font('Times-Roman').fontSize(11).fillColor('#000');
+
+      // En-tête de page
+      const title = 'Société Louay Industrie et Maintenance';
+      doc.font('Times-Bold').fontSize(13).text(title, MARGIN, MARGIN, {
+        width: CONTENT_W,
+        align: 'center',
+      });
+      doc.font('Times-Roman').fontSize(10).text(
+        `Projet : ${project.name}${project.client?.companyName ? ` — Client : ${project.client.companyName}` : ''}`,
+        MARGIN,
+        MARGIN + 16,
+        { width: CONTENT_W, align: 'center' },
+      );
+
+      // Ligne pointillée supérieure
+      drawDashedLine(MARGIN + HEADER_H - 8);
+
+      const startIndex = pageIndex * EMPLOYEES_PER_PAGE;
+      const pageEmployees = employeesWithImages.slice(
+        startIndex,
+        startIndex + EMPLOYEES_PER_PAGE,
+      );
+
+      pageEmployees.forEach((item, slotIdx) => {
+        const slotTop = MARGIN + HEADER_H + slotIdx * SLOT_AREA_H;
+        const slotBottom = slotTop + SLOT_AREA_H;
+
+        // Infos employé
+        const e = item.employee;
+        const label =
+          `${(e.lastName || '').toUpperCase()} ${e.firstName || ''}`.trim() +
+          (e.position ? ` — ${POSITION_LABELS?.[e.position] || e.position}` : '');
+        const cinLabel = e.cinNumber ? `CIN N° ${e.cinNumber}` : '';
+
+        doc
+          .font('Times-Bold')
+          .fontSize(11)
+          .fillColor('#000')
+          .text(label, MARGIN + 4, slotTop + 6, {
+            width: CONTENT_W - 8,
+            align: 'left',
+          });
+
+        if (cinLabel) {
+          doc
+            .font('Times-Roman')
+            .fontSize(9)
+            .fillColor('#333')
+            .text(cinLabel, MARGIN + 4, slotTop + 20, {
+              width: CONTENT_W - 8,
+              align: 'right',
+            });
+        }
+
+        // Images : 2 rectangles côte à côte (front / back)
+        const imagesTop = slotTop + 32;
+        const totalImgsW = CARD_W * 2 + CARD_GAP;
+        const leftX = MARGIN + (CONTENT_W - totalImgsW) / 2;
+
+        const drawCard = (
+          buf: Buffer,
+          x: number,
+          y: number,
+          caption: string,
+        ) => {
+          const availableH = slotBottom - y - 14;
+          const finalH = Math.min(CARD_H, availableH);
+          const finalW = (finalH / CARD_H) * CARD_W;
+
+          doc
+            .save()
+            .rect(x, y, finalW, finalH)
+            .strokeColor('#000000')
+            .lineWidth(1.2)
+            .stroke()
+            .restore();
+
+          try {
+            doc.image(buf, x + 2, y + 2, {
+              fit: [finalW - 4, finalH - 4],
+              align: 'center',
+              valign: 'center',
+            });
+          } catch (err) {
+            console.warn('[Project AI] Image CIN illisible:', err);
+          }
+
+          doc
+            .font('Times-Italic')
+            .fontSize(7.5)
+            .fillColor('#555')
+            .text(caption, x, y + finalH + 2, {
+              width: finalW,
+              align: 'center',
+            });
+        };
+
+        drawCard(item.front, leftX, imagesTop, 'Recto CIN');
+        drawCard(item.back, leftX + CARD_W + CARD_GAP, imagesTop, 'Verso CIN');
+
+        // Ligne pointillée de séparation entre slots
+        drawDashedLine(slotBottom - 4);
+      });
+    };
+
+    const totalPages = Math.ceil(
+      employeesWithImages.length / EMPLOYEES_PER_PAGE,
+    );
+    for (let p = 0; p < totalPages; p++) drawPage(p);
+
+    doc.end();
+  });
+
+  const safeName = project.name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9-_]+/g, '_')
+    .slice(0, 50) || 'projet';
+  const dateStr = new Date().toISOString().slice(0, 10);
+
+  return {
+    buffer: pdfBuffer,
+    filename: `CIN_Employes_Sans_CNSS_${safeName}_${dateStr}.pdf`,
+  };
+}
 private getBlobToken(): string {
   const token = process.env.BLOB_READ_WRITE_TOKEN;
   if (!token) {
