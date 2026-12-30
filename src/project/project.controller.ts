@@ -13,6 +13,7 @@ import {
   NotFoundException,
   Req,
   StreamableFile,
+  Query,
 } from '@nestjs/common';
 import type { Response } from 'express';
 import { generateClientTokenFromReadWriteToken} from '@vercel/blob/client';
@@ -238,8 +239,24 @@ async employeesCinPdf(@Param('projectId') projectId: string, @Res() res: Respons
   res.end(buffer);
 }
 @Get(':projectId/employees-without-cnss-cin-pdf')
-async employeesWithoutCnssCinPdf(@Param('projectId') projectId: string, @Res() res: Response) {
-  const { buffer, filename } = await this.projectService.exportEmployeesWithoutCnssCinPdf(projectId);
+async employeesWithoutCnssCinPdf(
+    @Res() res: Response,
+  @Param('projectId') projectId: string,
+  @Query('employeeIds') employeeIds?: string, // ex: "id1,id2,id3"
+  @Query('onlyWithoutCnss') onlyWithoutCnss?: string
+) {
+  const ids = employeeIds
+    ? employeeIds.split(',').map((s) => s.trim()).filter(Boolean)
+    : undefined;
+
+  const { buffer, filename } = await this.projectService.exportEmployeesWithoutCnssCinPdf(
+    projectId,
+    {
+      employeeIds: ids,
+      onlyWithoutCnss: onlyWithoutCnss === 'true',
+    },
+  );
+
   res.set({
     'Content-Type': 'application/pdf',
     'Content-Disposition': `attachment; filename="${filename}"`,
@@ -247,4 +264,5 @@ async employeesWithoutCnssCinPdf(@Param('projectId') projectId: string, @Res() r
   });
   res.end(buffer);
 }
+
 }

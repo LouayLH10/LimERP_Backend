@@ -667,7 +667,13 @@ async exportEmployeesCinPdf(projectId: string): Promise<{ buffer: Buffer; filena
     filename: `CIN_Employes_${safeName}_${dateStr}.pdf`,
   };
 }
-async exportEmployeesWithoutCnssCinPdf(projectId: string): Promise<{ buffer: Buffer; filename: string }> {
+async exportEmployeesWithoutCnssCinPdf(
+  projectId: string,
+  options?: {
+    employeeIds?: string[];      // ✅ sélection personnalisée par IDs
+    onlyWithoutCnss?: boolean;   // ✅ true = uniquement ceux sans CNSS ; false/undefined = tous les IDs fournis
+  },
+): Promise<{ buffer: Buffer; filename: string }> {
   const project = await this.prisma.project.findUnique({
     where: { id: projectId },
     include: {
@@ -681,8 +687,10 @@ async exportEmployeesWithoutCnssCinPdf(projectId: string): Promise<{ buffer: Buf
 
   if (!project) throw new NotFoundException('Projet introuvable.');
 
+  const selectedIds = options?.employeeIds;
+  const onlyWithoutCnss = options?.onlyWithoutCnss === true;
+
   // ✅ Type guard : garantit que les deux champs CIN sont des string non vides
-  //    ET que l'employé n'a PAS de numéro CNSS renseigné
   type EmployeeCandidate = any & {
     cinCardFrontImage: string;
     cinCardBackImage: string;
@@ -691,10 +699,20 @@ async exportEmployeesWithoutCnssCinPdf(projectId: string): Promise<{ buffer: Buf
   const candidates: EmployeeCandidate[] = project.projectEmployees
     .map((pe) => pe.employee)
     .filter((e): e is EmployeeCandidate => {
-      const hasNoCnss =
-        !e.cnssNumber || String(e.cnssNumber).trim().length === 0;
+      // 1) Sélection personnalisée par IDs (si fournie)
+      if (selectedIds && selectedIds.length > 0) {
+        if (!selectedIds.includes(e.id)) return false;
+      }
+
+      // 2) Filtre CNSS optionnel
+      if (onlyWithoutCnss) {
+        const hasNoCnss =
+          !e.cnssNumber || String(e.cnssNumber).trim().length === 0;
+        if (!hasNoCnss) return false;
+      }
+
+      // 3) Les deux images CIN doivent être présentes
       return (
-        hasNoCnss &&
         typeof e.cinCardFrontImage === 'string' &&
         e.cinCardFrontImage.trim().length > 0 &&
         typeof e.cinCardBackImage === 'string' &&
@@ -704,7 +722,9 @@ async exportEmployeesWithoutCnssCinPdf(projectId: string): Promise<{ buffer: Buf
 
   if (candidates.length === 0) {
     throw new BadRequestException(
-      "Aucun employé du projet ne possède les deux images de carte CIN (recto et verso) sans numéro CNSS renseigné.",
+      selectedIds && selectedIds.length > 0
+        ? "Aucun employé sélectionné ne possède les deux images de carte CIN (recto et verso)."
+        : "Aucun employé du projet ne possède les deux images de carte CIN (recto et verso).",
     );
   }
 
@@ -754,7 +774,7 @@ async exportEmployeesWithoutCnssCinPdf(projectId: string): Promise<{ buffer: Buf
 
   if (employeesWithImages.length === 0) {
     throw new BadRequestException(
-      'Impossible de charger les images CIN des employés.',
+      'Impossible de charger les images CIN des employés sélectionnés.',
     );
   }
 
@@ -920,7 +940,7 @@ async exportEmployeesWithoutCnssCinPdf(projectId: string): Promise<{ buffer: Buf
 
   return {
     buffer: pdfBuffer,
-    filename: `CIN_Employes_Sans_CNSS_${safeName}_${dateStr}.pdf`,
+    filename: `CIN_Employes_${safeName}_${dateStr}.pdf`,
   };
 }
 private getBlobToken(): string {
