@@ -230,14 +230,23 @@ async exportEmployeesToExcel(projectId: string): Promise<{ buffer: Buffer; filen
 
   if (!project) throw new NotFoundException('Project not found');
 
-  // ✅ Tri : Chef d'équipe (TEAM_LEADER) en premier, puis les autres par ordre alphabétique du poste
+  // ✅ Ordre de priorité :
+  //   0 = Chef de chantier (SITE_MANAGER)
+  //   1 = Chef d'équipe (TEAM_LEADER)
+  //   2 = Tous les autres postes (tri alphabétique)
+  const getPriority = (position: string | null | undefined): number => {
+    const pos = position ?? '';
+    if (pos === 'SITE_MANAGER') return 0;
+    if (pos === 'TEAM_LEADER') return 1;
+    return 2;
+  };
+
   const sortedAssignments = [...project.projectEmployees].sort((a, b) => {
     const posA = a.employee.position ?? '';
     const posB = b.employee.position ?? '';
 
-    // Priorité 0 pour TEAM_LEADER, 1 pour les autres
-    const priorityA = posA === 'TEAM_LEADER' ? 0 : 1;
-    const priorityB = posB === 'TEAM_LEADER' ? 0 : 1;
+    const priorityA = getPriority(posA);
+    const priorityB = getPriority(posB);
 
     if (priorityA !== priorityB) return priorityA - priorityB;
 
@@ -306,7 +315,7 @@ async exportEmployeesToExcel(projectId: string): Promise<{ buffer: Buffer; filen
   // --- 2. LIGNE 6 VIDE ---
   sheet.addRow([]);
 
-  // --- 3. LIGNE 7 : Titre + Date + Client (exactement comme sur l'image) ---
+  // --- 3. LIGNE 7 : Titre + Date + Client ---
   sheet.getRow(7).height = 22;
 
   const titleCell = sheet.getCell('A7');
@@ -314,7 +323,6 @@ async exportEmployeesToExcel(projectId: string): Promise<{ buffer: Buffer; filen
   titleCell.font = { name: 'Times New Roman', size: 12, bold: true, italic: true };
   titleCell.alignment = { horizontal: 'left', vertical: 'middle' };
 
-  // Date centrée dans le tableau
   sheet.mergeCells('C7:D7');
   const dateCell = sheet.getCell('C7');
   const today = new Date().toLocaleDateString('fr-FR');
@@ -322,7 +330,6 @@ async exportEmployeesToExcel(projectId: string): Promise<{ buffer: Buffer; filen
   dateCell.font = { name: 'Times New Roman', size: 11, bold: true, italic: true };
   dateCell.alignment = { horizontal: 'center', vertical: 'middle' };
 
-  // Client à droite
   const clientCell = sheet.getCell('E7');
   clientCell.value = `Client : ${project.client?.companyName || 'N/A'}`;
   clientCell.font = { name: 'Times New Roman', size: 11, bold: true, italic: true };
@@ -339,7 +346,7 @@ async exportEmployeesToExcel(projectId: string): Promise<{ buffer: Buffer; filen
     cell.fill = {
       type: 'pattern',
       pattern: 'solid',
-      fgColor: { argb: 'FFD9E2F3' }, // Bleu clair exact de la capture
+      fgColor: { argb: 'FFD9E2F3' },
     };
     cell.border = {
       top: { style: 'medium' },
@@ -365,14 +372,13 @@ async exportEmployeesToExcel(projectId: string): Promise<{ buffer: Buffer; filen
 
     row.height = 28;
 
-    // Appliquer le style à chaque cellule
     for (let col = 1; col <= 5; col++) {
       const cell = row.getCell(col);
       cell.font = {
         name: 'Times New Roman',
         size: 11,
-        bold: col === 1 || col === 2 || col === 3, // N°, Nom, Qualification en gras (comme sur l'image)
-        italic: col === 3, // Qualification en italique/gras
+        bold: col === 1 || col === 2 || col === 3,
+        italic: col === 3,
       };
       cell.alignment = { horizontal: 'center', vertical: 'middle' };
       cell.border = {
