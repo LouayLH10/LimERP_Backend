@@ -19,6 +19,7 @@ export type UserRole = (typeof UserRole)[keyof typeof UserRole]
 
 export const EmployeePosition = {
   TEAM_LEADER: 'TEAM_LEADER',
+  SITE_MANAGER: 'SITE_MANAGER',
   WELDER: 'WELDER',
   ENGINEER: 'ENGINEER',
   TECHNICIAN: 'TECHNICIAN',

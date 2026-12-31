@@ -79,6 +79,7 @@ model UserSession {
 
 enum EmployeePosition {
   TEAM_LEADER
+  SITE_MANAGER
   WELDER
   ENGINEER
   TECHNICIAN
