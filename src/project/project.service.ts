@@ -17,6 +17,7 @@ import 'pdfkit/standard-fonts/TimesRoman';
 import 'pdfkit/standard-fonts/TimesItalic';
 // Map pour traduire les enums Prisma en français (Qualification)
 const POSITION_LABELS: Record<string, string> = {
+  SITE_MANAGER: 'Chef de chantier',
   TEAM_LEADER: "Chef d'équipe",
   ENGINEER: 'Ingénieur',
   TECHNICIAN: 'Technicien',
